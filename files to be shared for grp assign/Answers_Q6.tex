@@ -1,0 +1,65 @@
+% Answer to Question 6. Notation follows Questions 1, 2 and 4 of the main report.
+\paragraph{Question 6}
+
+We implemented the convolution as a \texttt{torch.autograd.Function} with our own forward and backward.
+The kernel is stored as the matrix $W\in\mathbb{R}^{K\times C_{\mathrm{out}}}$ of Question 4. Its size cannot be recovered
+from $W$, so the kernel size is an extra argument. The forward pass is
+$U=\operatorname{unfold}(X)$, $A$ = $U^\top$ reshaped to $(N,K)$, $Z=AW$, followed by a reshape to $Y$.
+The backward pass uses $G_Z$ from $G_Y$, $\partial L/\partial W=A^\top G_Z$ (Question 4) and
+$\partial L/\partial X=\operatorname{fold}(G_ZW^\top)$ (Question 5).
+
+\begin{minted}[fontsize=\small,breaklines]{python}
+class Conv2DFunc(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, input_batch, kernel, kernel_size=(3, 3), stride=1, padding=1):
+        kernel_size, stride, padding = to_pair(kernel_size), to_pair(stride), to_pair(padding)
+        ctx.save_for_backward(input_batch, kernel)
+        ctx.kernel_size, ctx.stride, ctx.padding = kernel_size, stride, padding
+
+        B, _, H, W = input_batch.shape
+        H_out = conv_out_size(H, kernel_size[0], stride[0], padding[0])
+        W_out = conv_out_size(W, kernel_size[1], stride[1], padding[1])
+
+        U = F.unfold(input_batch, kernel_size, padding=padding, stride=stride)  # (B, K, P)
+        A = U.transpose(1, 2).reshape(B * H_out * W_out, -1)                    # (N, K)
+        Z = A @ kernel                                                          # (N, C_out)
+        return Z.reshape(B, H_out, W_out, -1).permute(0, 3, 1, 2).contiguous()
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        x, kernel = ctx.saved_tensors
+        kernel_size, stride, padding = ctx.kernel_size, ctx.stride, ctx.padding
+        B, O, H_out, W_out = grad_output.shape
+        G_Z = grad_output.permute(0, 2, 3, 1).reshape(B * H_out * W_out, O)     # (N, C_out)
+
+        grad_x = grad_kernel = None
+        if ctx.needs_input_grad[0]:
+            G_A = G_Z @ kernel.t()                                              # (N, K)
+            G_U = G_A.reshape(B, H_out * W_out, -1).transpose(1, 2).contiguous()  # (B, K, P)
+            grad_x = F.fold(G_U, output_size=tuple(x.shape[2:]),
+                            kernel_size=kernel_size, padding=padding, stride=stride)
+        if ctx.needs_input_grad[1]:
+            U = F.unfold(x, kernel_size, padding=padding, stride=stride)        # (B, K, P)
+            A = U.transpose(1, 2).reshape(B * H_out * W_out, -1)                # (N, K)
+            grad_kernel = A.t() @ G_Z                                           # (K, C_out)
+        return grad_x, grad_kernel, None, None, None
+\end{minted}
+
+\texttt{save\_for\_backward} is called once with both tensors, because a second call would
+replace the first. The non-tensor arguments are stored on \texttt{ctx} and their gradients are \texttt{None}.
+A small \texttt{nn.Module}, \texttt{Conv2D}, holds the kernel as a parameter and calls the Function.
+
+We tested the implementation in double precision. For three settings (a $7\times 7$ input with a $3\times 3$ kernel,
+stride two and padding one; a $6\times 9$ input with a $3\times 2$ kernel, stride one and padding zero;
+an $8\times 10$ input with a $3\times 5$ kernel, stride $(2,1)$ and padding $(1,2)$) the forward output and the gradients with respect to
+the input and the kernel equal those of \texttt{F.conv2d} (using the weight $W^\top$ reshaped to
+$(C_{\mathrm{out}},C_{\mathrm{in}},K_h,K_w)$). \texttt{gradcheck} compares our backward with numerical derivatives for both inputs.
+Finally, the Module (16 output channels) and the Function are compared on an input of shape $(16,3,32,32)$:
+
+\begin{minted}[fontsize=\small,breaklines]{text}
+input=(7, 7) kernel=(3, 3) stride=2 padding=1: forward True, dX True, dW True
+input=(6, 9) kernel=(3, 2) stride=1 padding=0: forward True, dX True, dW True
+input=(8, 10) kernel=(3, 5) stride=(2, 1) padding=(1, 2): forward True, dX True, dW True
+gradcheck: True
+module == function: True | output shape: (16, 16, 32, 32)
+\end{minted}

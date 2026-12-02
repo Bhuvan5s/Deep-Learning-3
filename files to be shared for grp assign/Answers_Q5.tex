@@ -1,0 +1,73 @@
+% Answer to Question 5. Notation follows Questions 1, 2 and 4 of the main report.
+
+\paragraph{Question 5}
+
+We now need the gradient with respect to the input $X$. We use $A$, $W$, $Z$, $G_Y$ and $G_Z$
+from Question 4 ($Z$ is the matrix product, called $Y'$ in the assignment). The forward pass is
+\[
+X \xrightarrow{\ \text{unfold}\ } U
+\xrightarrow{\ \text{permute, reshape}\ } A
+\xrightarrow{\ \cdot\, W\ } Z
+\xrightarrow{\ \text{reshape, permute}\ } Y,
+\]
+and the backward pass undoes these steps in the reverse order.
+
+\textbf{Step 1: reshape (as in Question 4).}
+Rearranging $G_Y$ gives $G_Z\in\mathbb{R}^{N\times C_{\mathrm{out}}}$ with $N=BP$.
+
+\textbf{Step 2: matrix multiplication.}
+For $Z_{n,o}=\sum_k A_{n,k}W_{k,o}$, the entry $A_{n,k}$ only affects row $n$ of $Z$, so
+\[
+\frac{\partial L}{\partial A_{n,k}}=\sum_{o}(G_Z)_{n,o}W_{k,o},
+\qquad\text{i.e.}\qquad
+\boxed{G_A=G_Z\,W^\top}\in\mathbb{R}^{N\times K}.
+\]
+
+\textbf{Step 3: undo the rearrangement of $U$.}
+Reshaping $G_A$ to $(B,P,K)$ and permuting to $(B,K,P)$ gives
+$G_U=\partial L/\partial U\in\mathbb{R}^{B\times K\times P}$.
+
+\textbf{Step 4: backward through unfold.}
+Each entry of $U$ is a copy of one entry of $X_{\mathrm{pad}}$, so the gradient of a pixel
+is the sum of the gradients of all its copies:
+\[
+\boxed{
+\begin{aligned}
+(G_{X_{\mathrm{pad}}})_{b,c,y,x}
+={}&\sum_{\substack{(i,j,r,s):\\ iS_h+r=y,\ jS_w+s=x}}
+(G_U)_{b,k,p},\\
+&k=(cK_h+r)K_w+s,\quad p=iW_{\mathrm{out}}+j
+\end{aligned}
+}
+\]
+Equivalently, in the loops of Question 3 we replace the assignment
+\texttt{U[b,k,p] = X\_pad[b,c,iS\_h+r,jS\_w+s]} by
+\texttt{G\_Xpad[b,c,iS\_h+r,jS\_w+s] += G\_U[b,k,p]}.
+This scatter-add is the \texttt{fold} operation, the inverse of unfold.
+Finally we remove the padding rows and columns, because the padding values are not inputs:
+$G_X=G_{X_{\mathrm{pad}}}[:,:,P_h{:}P_h+H,\,P_w{:}P_w+W]$,
+which has the shape of $X$.
+
+\begin{minted}[fontsize=\small,breaklines]{python}
+# grad_output: (B, C_out, H_out, W_out), kernel: (K, C_out)
+G_Z = grad_output.permute(0, 2, 3, 1).reshape(B * H_out * W_out, C_out)   # (N, C_out)
+G_A = G_Z @ kernel.t()                                                    # (N, K)
+G_U = G_A.reshape(B, H_out * W_out, K).transpose(1, 2).contiguous()      # (B, K, P)
+G_X = fold(G_U, input_size, kernel_size, stride, padding)                 # (B, C_in, H, W)
+\end{minted}
+
+Here \texttt{fold} is the scatter-add described above. We implemented it with explicit loops
+(each entry \texttt{G\_U[b,k,p]} is added to the pixel it was copied from, and the padding is cut off)
+and checked it against \texttt{F.fold} on a random double-precision input of shape $(2,27,16)$.
+The complete input gradient was compared with autograd in double precision for
+$B=2$, $C_{\mathrm{in}}=3$, $C_{\mathrm{out}}=4$ and three settings: a $3\times 3$ kernel with stride two and
+padding one on a $7\times 7$ input, a $3\times 2$ kernel with stride one and padding one on a $6\times 5$ input, and a $2\times 4$ kernel
+with stride two and padding two on a $7\times 9$ input. These cover overlapping patches, patches that lie
+partly in the padding, and rectangular kernels and inputs.
+
+\begin{minted}[fontsize=\small,breaklines]{text}
+naive_fold == F.fold: True
+kernel=(3, 3) stride=2 padding=1: matches autograd: True
+kernel=(3, 2) stride=1 padding=1: matches autograd: True
+kernel=(2, 4) stride=2 padding=2: matches autograd: True
+\end{minted}

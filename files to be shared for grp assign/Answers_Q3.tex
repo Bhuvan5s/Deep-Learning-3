@@ -1,0 +1,51 @@
+% Answer to Question 3. Notation follows Questions 1, 2 and 4 of the main report.
+
+\paragraph{Question 3}
+
+We use the notation of Question 1, with
+$K=C_{\mathrm{in}}K_hK_w$ values per patch and
+$P=H_{\mathrm{out}}W_{\mathrm{out}}$ patches per image.
+The unfold operation maps $X \in \mathbb{R}^{B \times C_{\mathrm{in}} \times H \times W}$ to
+\[
+U=\operatorname{unfold}(X)\in\mathbb{R}^{B\times K\times P}.
+\]
+Column $p$ of $U_b$ is one flattened patch. Patches are numbered row by row,
+$p=iW_{\mathrm{out}}+j$, and inside a patch the values are ordered by input channel,
+then kernel row, then kernel column: $k=(cK_h+r)K_w+s$.
+This is the same order in which $\Theta$ is flattened in Question 4,
+so $A$ and $W$ line up.
+
+\begin{minted}[fontsize=\small,breaklines]{text}
+X_pad = zero-pad X with P_h rows on top and bottom
+        and P_w columns on left and right
+
+U = zeros(B, K, P)          # K = C_in*K_h*K_w, P = H_out*W_out
+
+for b = 0 to B - 1:
+    for i = 0 to H_out - 1:
+        for j = 0 to W_out - 1:
+            p = i * W_out + j
+
+            for c = 0 to C_in - 1:
+                for r = 0 to K_h - 1:
+                    for s = 0 to K_w - 1:
+                        k = (c * K_h + r) * K_w + s
+                        U[b, k, p] = X_pad[b, c, i*S_h + r, j*S_w + s]
+
+return U
+\end{minted}
+
+The unfold only copies values: every entry of $U$ equals exactly one entry of $X_{\mathrm{pad}}$,
+and one pixel is copied into several patches when the patches overlap.
+For example, a $3\times 3$ kernel with five input channels gives $K=45$, and
+a $32\times 32$ image with stride one and padding one gives $P=1024$.
+We implemented this pseudocode in Python and compared it with
+\texttt{torch.nn.functional.unfold} on a random input of shape $(2,3,7,7)$.
+Each printed line below shows the kernel size, stride, padding, the shape of $U$,
+and whether our result is identical to PyTorch's:
+
+\begin{minted}[fontsize=\small,breaklines]{text}
+kernel=(3, 3) stride=1 padding=1: shape=(2, 27, 49) identical to F.unfold: True
+kernel=(3, 3) stride=2 padding=0: shape=(2, 27, 9) identical to F.unfold: True
+kernel=(2, 4) stride=1 padding=2: shape=(2, 24, 80) identical to F.unfold: True
+\end{minted}

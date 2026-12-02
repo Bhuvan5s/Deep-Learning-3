@@ -1,0 +1,48 @@
+% Appendix material for Questions 5, 6 and 9. Paste into (or \input in) the appendix of the main file.
+\subsection*{Q5: why \texttt{fold} sums over overlapping patches}
+A one-dimensional example makes the sum over copies concrete. Take $H=4$, kernel size $3$,
+stride one and padding one. The padded input is $(0,x_0,x_1,x_2,x_3,0)$ and there are four patches,
+each covering three consecutive padded entries. The pixels $x_1$ and $x_2$ appear in three patches
+and $x_0$ and $x_3$ in two, so, writing $(G_U)_{k,p}$ for the gradient of the entry at kernel
+position $k$ in patch $p$,
+\[
+\frac{\partial L}{\partial x_1}=(G_U)_{2,0}+(G_U)_{1,1}+(G_U)_{0,2}.
+\]
+Gradient entries that fall on the padding zeros are discarded. This is what
+\texttt{fold} computes. With stride two there is less overlap, so some pixels
+receive fewer terms.
+
+\subsection*{Q6: numerical checks of the backward}
+We tested \texttt{Conv2DFunc} in double precision, because finite differences are too inaccurate
+in single precision. First, the gradients with respect to the input and the kernel were compared with
+those that autograd computes through \texttt{F.conv2d} for three settings, including a rectangular kernel,
+rectangular inputs and different strides and paddings in the two directions. Second,
+\texttt{torch.autograd.gradcheck} compared our backward with finite-difference estimates
+for both inputs on a random $2\times 2\times 5\times 5$ input with a $3\times 2$ kernel, stride two and padding one.
+The \texttt{backward} also checks \texttt{ctx.needs\_input\_grad}, so that it only computes the
+gradients that are actually required.
+
+\subsection*{Q9: test accuracy after every epoch}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rrr}
+\hline
+Epoch & Baseline & Augmented \\
+\hline
+1 & 98.43\% & 98.40\% \\
+2 & 98.81\% & 98.79\% \\
+3 & 99.05\% & 99.06\% \\
+4 & 99.04\% & 99.13\% \\
+5 & 98.95\% & 99.02\% \\
+6 & 98.99\% & 99.15\% \\
+7 & 99.14\% & 99.14\% \\
+8 & 98.94\% & 99.33\% \\
+9 & 99.23\% & 99.39\% \\
+10 & 99.11\% & 99.34\% \\
+\hline
+\end{tabular}
+\caption{Test accuracy after each epoch (one run per model, seed 123).}
+\end{table}
+The augmented model is ahead in seven of the ten epochs, behind in the first two
+and equal in epoch seven.

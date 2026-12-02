@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+
+# datasets, caches and trained weights
+data/
+*.pt
+*.tgz

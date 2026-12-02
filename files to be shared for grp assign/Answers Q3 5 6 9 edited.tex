@@ -1,0 +1,211 @@
+
+%   \usepackage{amsmath,amssymb}
+%   \usepackage{booktabs}
+%   \usepackage{listings}
+%   \lstset{basicstyle=\ttfamily\small, breaklines=true, columns=fullflexible,
+%           keepspaces=true, frame=single, language=Python}
+% If your template already uses minted, replace each lstlisting block with
+% a minted block.
+
+
+% QUESTION 3 %
+\paragraph{Question 3}
+We use the notation of Questions 1 and 2. Let
+$X \in \mathbb{R}^{B\times C_{\mathrm{in}}\times H\times W}$, kernel size
+$(K_h,K_w)$, stride $(S_h,S_w)$ and padding $(P_h,P_w)$, and define
+\[
+  K = C_{\mathrm{in}}K_hK_w, \qquad P = H_{\mathrm{out}}W_{\mathrm{out}} .
+\]
+The unfold operation returns $U\in\mathbb{R}^{B\times K\times P}$. Column $p$ of
+image $b$ contains one flattened input patch. Patches are numbered row by row,
+and each patch is flattened channel first:
+\[
+  p = iW_{\mathrm{out}} + j, \qquad k = cK_hK_w + rK_w + s,
+  \qquad
+  U_{b,k,p} = (X_{\mathrm{pad}})_{b,c,\,iS_h+r,\,jS_w+s}.
+\]
+This ordering matches the one used by \texttt{F.unfold}. Padding and stride are
+therefore included in the patch extraction. The following pseudocode uses
+zero-based indexing.
+
+\begin{lstlisting}[language={}]
+X_pad = zero-pad X with P_h rows on top and bottom
+        and P_w columns on left and right
+U = zeros(B, C_in*K_h*K_w, H_out*W_out)
+for b = 0 to B - 1:
+  for i = 0 to H_out - 1:
+    for j = 0 to W_out - 1:
+      p = i * W_out + j                       # patch index
+      for c = 0 to C_in - 1:
+        for r = 0 to K_h - 1:
+          for s = 0 to K_w - 1:
+            k = c*K_h*K_w + r*K_w + s         # position in patch
+            U[b, k, p] = X_pad[b, c, i*S_h + r, j*S_w + s]
+return U
+\end{lstlisting}
+
+We compared this implementation with \texttt{F.unfold} on a random input of
+shape $(2,3,7,7)$ for kernel size, stride and padding $((3,3),1,1)$,
+$((3,3),2,0)$ and $((2,4),1,2)$. The outputs were identical in all three cases,
+with shapes $(2,27,49)$, $(2,27,9)$ and $(2,24,80)$. The explicit loops are
+only meant to show the index arithmetic; the later questions use
+\texttt{F.unfold}.
+
+% QUESTION 5 %
+\paragraph{Question 5}
+We derive the gradient of the loss with respect to the input $X$, using the
+notation of Question 4 ($A\in\mathbb{R}^{N\times K}$, $W\in\mathbb{R}^{K\times C_{\mathrm{out}}}$,
+$Z=AW$, $N=BP$). Given $G_Y=\partial L/\partial Y$, we undo the forward steps
+in reverse order.
+
+\emph{Step 1: undo the output rearrangement.} As in Question 4,
+\[
+  G_Z = \mathrm{reshape}_{(N,C_{\mathrm{out}})}\!\big(\mathrm{permute}_{(B,H_{\mathrm{out}},W_{\mathrm{out}},C_{\mathrm{out}})}(G_Y)\big)
+  \in \mathbb{R}^{N\times C_{\mathrm{out}}} .
+\]
+
+\emph{Step 2: undo the matrix multiplication.} Since
+$Z_{n,o}=\sum_{k}A_{n,k}W_{k,o}$, we have $\partial Z_{n,o}/\partial A_{n,k}=W_{k,o}$ and
+\[
+  (G_A)_{n,k} = \sum_{o=1}^{C_{\mathrm{out}}} (G_Z)_{n,o}\,W_{k,o}
+  \qquad\Longleftrightarrow\qquad
+  G_A = G_Z W^{\top} \in \mathbb{R}^{N\times K} .
+\]
+
+\emph{Step 3: undo the reshaping of the patches.} Reshaping $G_A$ to
+$(B,P,K)$ and swapping the last two dimensions gives
+$G_U \in \mathbb{R}^{B\times K\times P}$, the gradient with respect to the unfolded input.
+
+\emph{Step 4: undo the unfold.} Unfold only copies values. Each entry of $U$ is
+a copy of exactly one entry of the padded input,
+\[
+  U_{b,(c,r,s),(i,j)} = (X_{\mathrm{pad}})_{b,c,\,iS_h+r,\,jS_w+s},
+\]
+but one input pixel is copied into every patch that covers it. By the chain
+rule, the gradient of a pixel is the sum of the gradients of all its copies:
+\[
+  \frac{\partial L}{\partial (X_{\mathrm{pad}})_{b,c,y,x}}
+  = \sum_{\substack{(r,s,i,j):\\ iS_h+r=y,\; jS_w+s=x}} (G_U)_{b,(c,r,s),(i,j)} .
+\]
+This sum is the fold operation, the adjoint of unfold. Because the padding is a
+constant zero that does not depend on $X$, the padded border is discarded:
+$\partial L/\partial X_{b,c,y,x}=\partial L/\partial (X_{\mathrm{pad}})_{b,c,y+P_h,x+P_w}$
+for $0\le y<H$, $0\le x<W$. In summary,
+\[
+  \frac{\partial L}{\partial X} = \mathrm{fold}\big(G_U\big),
+  \qquad G_U = \mathrm{permute}\big(\mathrm{reshape}(G_Z W^{\top})\big).
+\]
+For stride one and a $3\times3$ kernel, an interior pixel appears in nine
+patches and therefore receives nine terms. With stride two the patches overlap
+less, and pixels covered by fewer patches receive fewer terms.
+
+We implemented fold with explicit loops and compared it with
+\texttt{F.fold}; the results agree. We also compared the resulting input gradient
+with the gradient computed by autograd, in double precision, for stride two and
+padding one as well as for rectangular kernels. These settings include
+overlapping and partly padded patches, and the gradients agree.
+
+% QUESTION 6 %
+\paragraph{Question 6}
+We implement the convolution as a \texttt{torch.autograd.Function}. The kernel
+is stored as the matrix $W\in\mathbb{R}^{K\times C_{\mathrm{out}}}$; its spatial size
+cannot be recovered from this matrix, so the kernel size is passed explicitly.
+The forward pass follows Question 4, the kernel gradient is $A^{\top}G_Z$
+(Question 4) and the input gradient is obtained by fold (Question 5). The
+backward method returns one value per forward argument, with \texttt{None} for
+the kernel size, stride and padding. The skeleton calls
+\texttt{save\_for\_backward} twice, and the second call overwrites the first, so
+we save both tensors in a single call.
+
+\begin{lstlisting}
+class Conv2DFunc(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, input_batch, kernel, kernel_size=(3, 3), stride=1, padding=1):
+        kernel_size, stride, padding = to_pair(kernel_size), to_pair(stride), to_pair(padding)
+        ctx.save_for_backward(input_batch, kernel)
+        ctx.kernel_size, ctx.stride, ctx.padding = kernel_size, stride, padding
+        B, _, H, W = input_batch.shape
+        H_out = conv_out_size(H, kernel_size[0], stride[0], padding[0])
+        W_out = conv_out_size(W, kernel_size[1], stride[1], padding[1])
+        U = F.unfold(input_batch, kernel_size, padding=padding, stride=stride)  # (B,K,P)
+        A = U.transpose(1, 2).reshape(B * H_out * W_out, -1)                    # (N,K)
+        Z = A @ kernel                                                          # (N,C_out)
+        return Z.reshape(B, H_out, W_out, -1).permute(0, 3, 1, 2).contiguous()
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        x, kernel = ctx.saved_tensors
+        B, O, H_out, W_out = grad_output.shape
+        G_Z = grad_output.permute(0, 2, 3, 1).reshape(B * H_out * W_out, O)     # (N,C_out)
+        grad_x = grad_kernel = None
+        if ctx.needs_input_grad[0]:
+            G_A = G_Z @ kernel.t()                                              # (N,K)
+            G_U = G_A.reshape(B, H_out * W_out, -1).transpose(1, 2).contiguous()
+            grad_x = F.fold(G_U, output_size=tuple(x.shape[2:]),
+                            kernel_size=ctx.kernel_size,
+                            padding=ctx.padding, stride=ctx.stride)
+        if ctx.needs_input_grad[1]:
+            U = F.unfold(x, ctx.kernel_size, padding=ctx.padding, stride=ctx.stride)
+            A = U.transpose(1, 2).reshape(B * H_out * W_out, -1)                # (N,K)
+            grad_kernel = A.t() @ G_Z                                           # (K,C_out)
+        return grad_x, grad_kernel, None, None, None
+\end{lstlisting}
+
+The helper \texttt{conv\_out\_size} is the formula from Question 2. A
+\texttt{Conv2D} module wraps the function: it holds the kernel as an
+\texttt{nn.Parameter} of shape $(K,C_{\mathrm{out}})$, initialised uniformly in
+$[-1/\sqrt{K},\,1/\sqrt{K}]$, and calls \texttt{Conv2DFunc.apply}. The full code
+and the tests are in the code document.
+
+We tested the implementation in double precision. The forward output equals
+\texttt{F.conv2d} when its weight tensor is $\Theta=W^{\top}$ reshaped to
+$(C_{\mathrm{out}},C_{\mathrm{in}},K_h,K_w)$, and the input and kernel gradients
+equal those of \texttt{F.conv2d}. \texttt{gradcheck} from \texttt{torch.autograd} returns
+\texttt{True} for both differentiable inputs. The module and the function give
+the same output for a batch of shape $(16,3,32,32)$, with output shape
+$(16,16,32,32)$.
+
+% QUESTION 9 %
+\paragraph{Question 9}
+We add \texttt{RandomAffine(degrees=10, translate=(0.1, 0.1), scale=(0.9, 1.1))}
+before \texttt{ToTensor} to the training set only. The transform is part of the
+dataset, so the \texttt{DataLoader} draws new random transformations every
+epoch.
+
+\begin{lstlisting}
+train_tf = transforms.Compose([
+    transforms.RandomAffine(degrees=10, translate=(0.1, 0.1), scale=(0.9, 1.1)),
+    transforms.ToTensor(),
+])
+train_set = datasets.MNIST("./data", train=True, download=True, transform=train_tf)
+test_set  = datasets.MNIST("./data", train=False, download=True,
+                           transform=transforms.ToTensor())   # never augmented
+\end{lstlisting}
+
+Only the training data is augmented. Augmentation is a regulariser that
+enlarges the training distribution. The validation and test sets must represent
+the real data on which the model should perform well, and random changes to
+them would make the measurement noisy and not comparable between models. As
+allowed by the assignment, the test set served as validation set. Both models
+were trained for 10 epochs with Adam, learning rate $10^{-3}$ (Question 8),
+batch size 16 and the same seed.
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{lc}
+    \toprule
+    Model & Test accuracy \\
+    \midrule
+    Baseline (no augmentation) & 0.9911 \\
+    With augmentation          & 0.9923 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Test accuracy after 10 epochs with and without augmentation.}
+\end{table}
+
+Augmentation improves the final accuracy from 0.9911 to 0.9923, which is 12 more
+correct images out of 10\,000. This gain is small. The per-epoch accuracy
+fluctuates by about $\pm0.2$ percentage points (baseline between 0.9877 and
+0.9927, augmented between 0.9855 and 0.9932), and we used a single seed. The
+improvement is therefore consistent with a modest regularising effect but is
+not conclusive.
